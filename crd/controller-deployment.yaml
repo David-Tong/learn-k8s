@@ -1,0 +1,22 @@
+﻿apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webapp-controller
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: webapp-controller
+  template:
+    metadata:
+      labels:
+        app: webapp-controller
+    spec:
+      serviceAccountName: webapp-controller
+      containers:
+        - name: controller
+          image: example.com/webapp-controller:1.0
+          env:
+            - name: WATCH_NAMESPACE
+              value: default

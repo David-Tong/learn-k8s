@@ -179,3 +179,5 @@ Service CIDR 的扩展和迁移能力取决于 Kubernetes 版本、ServiceCIDR A
 - [Calico：Pod 网络封装](https://docs.tigera.io/calico/latest/networking/configuring/vxlan-ipip)
 - [Calico：迁移 IPPool](https://docs.tigera.io/calico/latest/networking/ipam/migrate-pools)
 - [Calico：启用 eBPF 数据面](https://docs.tigera.io/calico/latest/operations/ebpf/enabling-ebpf)
+
+相关文档：[Calico 和 CoreDNS 组件](calico-coredns.md)。
