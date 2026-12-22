@@ -1,6 +1,6 @@
-﻿# CRD 的内部原理：从 API 定义到控制器
+# CRD 的内部原理：从 API 定义到控制器
 
-CRD（CustomResourceDefinition）扩展 Kubernetes API，使集群可以存储和访问新的资源类型。自定义资源（Custom Resource，简称 CR）是该类型的具体对象：`webapps.learning.example.com` 是类型定义，`default/hello` 是一个 WebApp 实例。示例清单和部署步骤见 [定义并部署 CRD](create-crd.md)。
+CRD（CustomResourceDefinition）扩展 Kubernetes API，使集群可以存储和访问新的资源类型。自定义资源（Custom Resource，简称 CR）是该类型的具体对象：`webapps.ytong.io` 是类型定义，`learn-crd/hello` 是一个 WebApp 实例。示例清单和部署步骤见 [定义并部署 CRD](../1-create-crd/README.md)。
 
 ```text
 管理员提交 CRD → API Server 注册资源类型与版本
@@ -19,15 +19,42 @@ CRD（CustomResourceDefinition）扩展 Kubernetes API，使集群可以存储�
 
 ## 1. API 类型如何出现
 
-管理员创建 `CustomResourceDefinition` 后，API Server 处理该定义，为每个 `served: true` 的版本提供对应 API 路径，并在 API discovery 中公开。资源建立需要一点时间；检查 CRD 的 `Established` condition 再创建实例。
+### 注册资源类型
 
-示例的 `group`、`version`、`plural`、`scope` 对应路径：
+创建 [WebApp CRD](../1-create-crd/webapp-crd.yaml) 后，API Server 读取定义，为标记 `served: true` 的版本提供 API，并通过 API 发现信息公开这个资源类型。CRD 建立需要一点时间；等待 `Established` 后再创建实例。
+
+| CRD 字段 | 示例值 | 作用 |
+| --- | --- | --- |
+| `metadata.name` | `webapps.ytong.io` | CRD 的集群级名称，由资源复数名和 API Group 组成 |
+| `group` | `ytong.io` | API Group，用于区分不同的 API |
+| `versions[].name` | `v1` | API 版本，与 group 组成 `ytong.io/v1` |
+| `names.plural` | `webapps` | API 路径和命令中使用的资源复数名 |
+| `names.kind` | `WebApp` | 实例 YAML 中的 `kind` |
+| `scope` | `Namespaced` | 每个 WebApp 实例属于一个命名空间 |
+
+### 定义和实例的作用域
+
+CRD 本身是集群级对象，在集群中注册 `WebApp` 类型；它的 `scope` 决定该类型的**实例**属于命名空间还是整个集群。本例为 `Namespaced`，例如 `learn-crd/hello` 是 `learn-crd` 命名空间中名为 `hello` 的实例。
+
+`learn-crd` 中的 WebApp 列表对应以下 API 路径，其中 `ytong.io`、`v1` 和 `webapps` 来自 CRD，`learn-crd` 是查询的命名空间：
 
 ```text
-/apis/learning.example.com/v1/namespaces/default/webapps
+/apis/ytong.io/v1/namespaces/learn-crd/webapps
 ```
 
-`kind: WebApp` 是对象类型名，`hello` 是具体对象名。CRD 本身是集群级对象；示例的 WebApp 是 namespaced。CRD 的版本可以有多个 served 版本，但只有一个 storage 版本。版本演进可能涉及转换和存储版本迁移，不能只修改版本号就假设旧数据已迁移。
+也可以跨所有命名空间列出实例：
+
+```bash
+kubectl get webapps.ytong.io --all-namespaces
+```
+
+对应的 API 路径为 `/apis/ytong.io/v1/webapps`。访问指定命名空间或跨命名空间的资源，都需要相应的 RBAC 权限。
+
+如果定义 `scope: Cluster`，实例就是集群级资源，不属于任何命名空间。已创建 CRD 的 `scope` 不能直接修改；改变作用域需要重新设计和迁移资源。
+
+### API 版本
+
+一个 CRD 可以提供多个 `served` 版本，但只能指定一个 `storage` 版本。版本演进可能涉及转换和存储版本迁移，不能只修改版本号就假设旧数据已迁移。
 
 ## 2. 创建对象时发生什么
 
@@ -40,7 +67,7 @@ CRD（CustomResourceDefinition）扩展 Kubernetes API，使集群可以存储�
 若希望 WebApp 自动产生工作负载，需要另外编写和部署控制器，典型流程是：
 
 1. 控制器使用有最小必要权限的 ServiceAccount，通过 API Server List / Watch WebApp，并维护缓存或工作队列。
-2. 观察到 `default/hello` 后，协调逻辑读取最新的 `spec`，计算目标 Deployment 的镜像和副本数。
+2. 观察到 `learn-crd/hello` 后，协调逻辑读取最新的 `spec`，计算目标 Deployment 的镜像和副本数。
 3. 控制器通过 API Server 创建或更新 Deployment；原生 Deployment controller、ReplicaSet controller、Scheduler 和 kubelet 再各自协调，最终尝试运行 Pod。
 4. 控制器可观察 Deployment 的实际状态，并将结果写回 WebApp 的 `status`。该能力需要在 CRD 中定义 status schema 并启用 status 子资源；本例没有启用它。
 5. 变化、失败或重启后再次协调。处理函数需要能重复执行，处理更新冲突并适当退避。Watch 可能断开或版本过期，需要重新同步。
@@ -66,4 +93,4 @@ CRD 由 Kubernetes 控制平面提供通用的 API 和存储，不需要自行�
 - [Kubernetes：Operator 模式](https://kubernetes.io/docs/concepts/extend-kubernetes/operator/)
 - [Kubernetes：扩展 API](https://kubernetes.io/docs/concepts/extend-kubernetes/api-extension/)
 
-实践示例：[用 Python 开发 WebApp Controller](python-controller.md)。
+下一步：[用 Python 开发 WebApp Controller](../3-python-controller/README.md)。

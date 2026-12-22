@@ -1,8 +1,8 @@
-﻿apiVersion: learning.example.com/v1
+﻿apiVersion: ytong.io/v1
 kind: WebApp
 metadata:
   name: hello
-  namespace: default
+  namespace: learn-crd
 spec:
   image: nginx:1.27
   replicas: 2

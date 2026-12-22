@@ -2,15 +2,15 @@
 kind: ServiceAccount
 metadata:
   name: webapp-controller
-  namespace: default
+  namespace: learn-crd
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: webapp-controller
-  namespace: default
+  namespace: learn-crd
 rules:
-  - apiGroups: ["learning.example.com"]
+  - apiGroups: ["ytong.io"]
     resources: ["webapps"]
     verbs: ["list"]
   - apiGroups: ["apps"]
@@ -21,11 +21,11 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: webapp-controller
-  namespace: default
+  namespace: learn-crd
 subjects:
   - kind: ServiceAccount
     name: webapp-controller
-    namespace: default
+    namespace: learn-crd
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

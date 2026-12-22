@@ -1,0 +1,8 @@
+apiVersion: ytong.io/v1
+kind: LearningTask
+metadata:
+  name: hello-task
+  namespace: learn-crd
+spec:
+  image: busybox:1.36
+  command: ["sh", "-c", "echo hello from learning task; sleep 30"]
