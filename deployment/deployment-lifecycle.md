@@ -1,6 +1,6 @@
 ﻿# 创建 Deployment 时 Kubernetes 做了什么
 
-本文以一个普通 Deployment、三个副本和一个可选的 ClusterIP Service 为例，串起 API Server、etcd、控制器、调度器、kubelet 和 kube-proxy 的工作。各组件通过 API 中的状态异步协调；图中箭头表示主要关系，不是一次同步函数调用。
+本文以一个普通 Deployment 和三个副本为例，串起 API Server、etcd、控制器、调度器和 kubelet 的工作。各组件通过 API 中的状态异步协调；图中箭头表示主要关系，不是一次同步函数调用。
 
 ```text
 kubectl → API Server ↔ etcd
@@ -10,12 +10,9 @@ kubectl → API Server ↔ etcd
               ├─ Scheduler → 为 Pod 绑定节点
               └─ kubelet → CRI / CNI → 启动 Pod 并上报状态
 
-可选：Service + Pod 状态 → EndpointSlice controller → EndpointSlice
-                              ↓
-                      kube-proxy → 节点转发规则
 ```
 
-控制器、调度器、kubelet 和 kube-proxy 都通过 API Server 读取或修改资源；它们通常不直接访问 etcd。控制器和节点的工作会并行、重试，具体顺序受集群状态和配置影响。
+控制器、调度器和 kubelet 都通过 API Server 读取或修改资源；它们通常不直接访问 etcd。控制器和节点的工作会并行、重试，具体顺序受集群状态和配置影响。
 
 ## 1. 准备和提交 Deployment
 
@@ -49,7 +46,7 @@ kubectl apply -f deployment.yaml
 kubectl -n default get deployment,replicaset,pods -o wide
 ```
 
-`replicas: 3` 表示期望三个 Pod 副本；selector 与模板标签对应。`containerPort` 描述容器端口，本身不会创建 Service 或将端口暴露到集群外。镜像能否拉取取决于节点网络和镜像仓库。
+`replicas: 3` 表示期望三个 Pod 副本；selector 与模板标签对应。`containerPort` 描述容器端口，本身不会暴露端口。镜像能否拉取取决于节点网络和镜像仓库。
 
 ## 2. API Server 接收并保存期望状态
 
@@ -84,43 +81,7 @@ kube-scheduler 观察未分配节点的 Pod，根据资源请求、节点状态�
 
 网络、卷和容器准备可能等待、并行或重试；Running 也不一定代表应用已 Ready。API Server 不负责直接在节点上执行容器。
 
-## 6. kube-proxy 什么时候参与？
-
-**仅创建 Deployment 不需要 kube-proxy 创建或启动 Pod。** 如果还创建 Service，kube-proxy 通常负责在各节点实现 Service 的虚拟 IP 转发。下面是可选的 Service：
-
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: hello
-  namespace: default
-spec:
-  selector:
-    app: hello
-  ports:
-    - port: 80
-      targetPort: 80
-  type: ClusterIP
-```
-
-将其保存为 `service.yaml`，然后执行：
-
-```bash
-kubectl apply -f service.yaml
-kubectl -n default get service hello
-kubectl -n default get endpointslice -l kubernetes.io/service-name=hello -o yaml
-```
-
-创建 Service 后的典型过程：
-
-1. API Server 接收并保存 Service，通常从 Service CIDR 分配 ClusterIP。
-2. EndpointSlice controller 根据 Service selector、匹配 Pod 的地址与状态维护 EndpointSlice；就绪状态变化也会反映到端点信息中。
-3. 每个节点的 kube-proxy 通过 API Server 监听 Service 和 EndpointSlice，更新本节点数据面。例如 iptables 模式下，它维护 netfilter 规则，将 ClusterIP:80 的连接选择并 DNAT 到合适的 Pod IP:80。
-4. 业务流量由节点数据面和 Pod 网络转发，不会每次经过 API Server 或 kube-proxy 进程。CoreDNS 可以把 Service 名解析为 ClusterIP，但 DNS 解析本身不转发应用流量。
-
-选择后端时会考虑端点状态及 Service 流量策略等；具体行为依配置和版本而异。某些集群使用 CNI 的 eBPF 等实现替代 kube-proxy，此时由替代实现维护 Service 数据面。直接访问 Pod IP 不需要经过该 Service 的 ClusterIP 转发规则，但仍依赖 Pod 网络和策略。
-
-## 7. 查看进度和排查
+## 6. 查看进度和排查
 
 以下命令使用 `default` 命名空间，按实际情况调整：
 
@@ -130,19 +91,15 @@ kubectl -n default get deployment,replicaset,pods -o wide
 kubectl -n default describe deployment hello
 kubectl -n default describe pod <pod-name>
 kubectl -n default logs <pod-name>
-kubectl -n default get endpointslice -l kubernetes.io/service-name=hello
 ```
 
 - Deployment 已创建但 Pod Pending：查看 Pod 事件，检查资源请求、节点条件、调度约束及存储绑定。
 - Pod 已分配节点但无法启动：查看事件、镜像拉取、节点运行时、CNI 或 CSI 日志。
-- Pod Running 但 Service 无可用后端：检查 selector、Pod 标签、readiness 与 EndpointSlice。
-- 有可用后端但 Service 连接失败：检查客户端所在节点的数据面、网络策略、Pod 网络和应用监听端口。
 
-相关文档：[控制平面组件](../architect/README.md)、[kubelet 与 API Server](../architect/node-api-communication.md)、[kubelet 与运行时](../kubelet/README.md)、[kube-proxy 转发](../kube-proxy/README.md)。
+相关文档：[控制平面组件](../architect/README.md)、[kubelet 与 API Server](../architect/node-api-communication.md)、[kubelet 与运行时](../kubelet/README.md)、[创建 Service 时 Kubernetes 做了什么](../service/service-lifecycle.md)。
 
 ## 参考资料
 
 - [Kubernetes Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)
 - [Kubernetes 调度](https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/)
-- [Kubernetes Service 和虚拟 IP](https://kubernetes.io/docs/reference/networking/virtual-ips/)
 

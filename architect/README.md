@@ -80,3 +80,5 @@ kube-scheduler-master           → kube-scheduler
 
 
 相关文档：[Kubernetes 的八个核心设计原则](kubernetes-design-principles.md)。
+
+相关文档：[Kubernetes 资源由谁负责](resource-responsibilities.md)。
