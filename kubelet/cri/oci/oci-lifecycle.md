@@ -11,22 +11,56 @@ kubelet ── CRI（gRPC）──> containerd / shim ── OCI 运行时约定
 
 接口本身及其操作概览见 [OCI 运行时接口](oci-interface.md)。
 
-## 接口的输入：bundle
+## 全貌：从 Pod 配置到容器进程
 
-以 Linux 节点上的 containerd、containerd-shim 和 runc 为例，创建容器的主线是：**containerd 准备根文件系统和 OCI 配置，shim 调用 runc，runc 根据配置创建隔离环境，最后启动容器进程**。下面讲的是常见实现；namespace、挂载和安全配置以实际生成的配置为准。
+下图以 Linux 节点上的 containerd、overlayfs snapshotter 和 runc 为例。Pod sandbox 已经准备好；这里追踪其中**一个业务容器**。图中是职责和主要依赖关系，不表示所有内部调用严格串行。
 
 ```text
-镜像层 + 镜像默认配置 ─┐
-Pod 配置 ── kubelet/CRI ├→ containerd → bundle（config.json + rootfs）
-节点和运行时配置 ──────┘                    │
-                                           ▼
-                              containerd-shim → runc create → runc start
-                                           │
-                                           ▼
-                           namespace、挂载、根目录、权限和资源 → 容器进程
+Dockerfile ──构建──> 镜像：文件系统层 + 默认命令、环境变量等
+                         │
+Pod 配置 ──kubelet/CRI──> containerd（上层运行时）
+                         │
+             ┌───────────┴────────────────────────────┐
+             │                                        │
+             ▼                                        ▼
+   结合镜像、Pod 和节点配置                    调用 snapshotter
+   生成 OCI config.json                       解包后的镜像层 + 可写 snapshot
+   命令、namespace、挂载、cgroup 等             → 提供 rootfs 挂载信息
+             │                                        │
+             └──────────────────┬─────────────────────┘
+                                ▼
+                  bundle：config.json + rootfs 路径
+                                │
+              containerd 与 shim 协作，准备 rootfs 挂载
+                                │
+                                ▼
+                    shim 调用 runc create / start
+                                │
+              ┌─────────────────┴─────────────────┐
+              ▼                                   ▼
+       创建或加入 namespace                  设置 cgroup、权限等
+       挂载并切换 rootfs                     启动容器进程
+              └─────────────────┬─────────────────┘
+                                ▼
+                      Linux 内核执行和隔离进程
+                                │
+                    进程退出 → 报告状态 → 清理资源
 ```
 
-### 1. 从镜像和 Pod 准备 bundle
+| 组件或对象 | 在这条路径中的职责 |
+| --- | --- |
+| 镜像 | 提供文件系统层和启动命令、环境变量等默认配置。 |
+| kubelet / CRI | 将 Pod 的容器配置交给容器运行时，协调容器生命周期。 |
+| containerd | 获取镜像，组合容器配置，协调 snapshotter、shim 和容器任务。 |
+| snapshotter | 管理文件系统快照并提供挂载信息，使运行时能够准备容器 rootfs。 |
+| bundle | 承载 OCI `config.json`，配置中的 `root.path` 指向准备好的 rootfs。 |
+| shim | 配合 containerd 管理任务，在常见配置中调用 runc，并报告进程退出等事件。 |
+| runc | 读取 OCI 配置，调用内核能力准备容器环境并启动进程。 |
+| Linux 内核 | 提供 namespace、cgroup、挂载和进程等机制。 |
+
+snapshotter 是 containerd 等上层运行时使用的机制，不是 OCI Runtime Specification 定义的接口；runc 不要求 rootfs 由特定 snapshotter 产生。下面按这条路径展开，具体组件、路径及操作时机取决于实际部署。
+
+## 1. 从镜像和 Pod 准备运行配置
 
 假设镜像由以下 Dockerfile 构建，并可供节点获取：
 
@@ -50,6 +84,10 @@ spec:
   containers:
     - name: example
       image: example/echo:v1
+      resources:
+        limits:
+          cpu: "1"
+          memory: "128Mi"
       args: ["from-pod"]
       env:
         - name: GREETING
@@ -84,16 +122,92 @@ bundle/
       { "type": "mount" },
       { "type": "pid" },
       { "type": "network", "path": "/run/example/pod-netns" },
-      { "type": "ipc" },
-      { "type": "uts" }
-    ]
+      { "type": "ipc", "path": "/proc/<sandbox-pid>/ns/ipc" },
+      { "type": "uts", "path": "/proc/<sandbox-pid>/ns/uts" }
+    ],
+    "cgroupsPath": "/example/pod/container",
+    "resources": {
+      "memory": { "limit": 134217728 },
+      "cpu": { "quota": 100000, "period": 100000 }
+    }
   }
 }
 ```
 
-其中 network 路径只是示意；真实路径由运行时提供。namespace 条目没有 `path` 时表示创建新的 namespace；有 `path` 时表示加入指定的已有 namespace。实际配置可能还包括 user、cgroup 或 time namespace，也可能因 Pod 设置和节点配置共享或加入已有 namespace。
+上面的配置是**业务容器**的示意，不是 sandbox 自身的配置。路径中的 `<sandbox-pid>` 和 network 路径都是占位符；实际 namespace 路径由运行时提供，未必采用相同形式。
 
-### 2. containerd 如何把配置交给 runc
+| namespace | 此例中的作用 |
+| --- | --- |
+| `mount` | 为业务容器创建独立的挂载视图。 |
+| `pid` | 为业务容器创建独立的 PID 视图；Pod 设置 `shareProcessNamespace: true` 时，容器可以共享 Pod 的 PID namespace。 |
+| `network`、`ipc`、`uts` | 在常见的 containerd Pod sandbox 实现中，业务容器加入 sandbox 的相应 namespace，供同一 Pod 的容器共享。 |
+
+OCI 中，列出 namespace 类型但没有 `path` 表示创建新的 namespace；指定 `path` 表示加入已有 namespace。**未列出的类型不表示自动创建**：进程继承运行时的相应 namespace。实际共享关系还受 `hostNetwork`、`hostIPC`、`hostPID`、用户 namespace 和运行时实现等影响；不能把这个示例当成所有 Pod 的固定配置。例如 `hostNetwork: true` 使用节点网络 namespace。UTS 的具体建立和共享方式也取决于运行时实现。
+
+`linux.cgroupsPath` 是运行时使用的 cgroup 位置，`linux.resources` 描述资源配置。本例将 Pod 的容器内存限制 `128Mi` 示意为 `memory.limit: 134217728` 字节，将 CPU 限制 `1` 示意为每 `100000` 微秒周期使用 `100000` 微秒配额。实际路径、字段和数值会受 cgroup 驱动、版本和运行时设置影响，Pod 配置并不保证生成完全相同的 JSON。
+
+**cgroup 和 cgroup namespace 是两回事**：cgroup 组织进程并实施资源控制，`cgroupsPath` 和 `resources` 用于配置这些行为；`linux.namespaces` 里的 `cgroup` 类型控制进程看到的 cgroup 路径视图。即使不创建新的 cgroup namespace，仍然可以将容器进程放入 cgroup 并限制资源。
+
+## 2. snapshotter 准备根文件系统
+
+前面的 Pod `oci-example` 有一个名为 `example` 的容器，使用 `example/echo:v1` 镜像。要启动这个容器，运行时需要先准备一个文件系统，让容器进程能访问镜像里的 `/bin/echo` 和 `/app`。这个文件系统称为 **rootfs**。
+
+以 containerd 的 overlayfs snapshotter 为例，准备过程如下：
+
+### 示例 Dockerfile
+
+`oci-example` 使用的 `example/echo:v1` 假设由以下 Dockerfile 构建：
+
+```dockerfile
+FROM busybox:1.36
+ENV GREETING=hello
+WORKDIR /app
+ENTRYPOINT ["/bin/echo"]
+CMD ["from-image"]
+```
+
+构建后，基础镜像的文件系统包含 `/bin/echo`；`WORKDIR /app` 会确保镜像中有 `/app` 目录。构建工具将文件系统变更记录在镜像层中。而 `ENV`、`WORKDIR`、`ENTRYPOINT` 和 `CMD` 也会影响镜像配置，其中保存默认环境、工作目录及命令。
+
+snapshotter 接触的是运行时解包后的**镜像文件系统层**：它管理包含 `/bin/echo` 和 `/app` 等内容的快照，不解析 Dockerfile，也不执行 `ENTRYPOINT` 或 `CMD`。containerd 读取镜像配置，并结合 Pod 的 `args`、环境变量等生成 OCI 运行配置；runc 后续依据该配置启动程序。
+
+### 从镜像到只读层
+
+containerd 根据 Pod 的 `image: example/echo:v1` 获取镜像，并将其中的文件系统层解包为 snapshotter 可使用的快照。这个镜像由前面的 Dockerfile 构建，其中 BusyBox 层提供 `/bin/echo`，`WORKDIR /app` 使镜像中存在 `/app`。
+
+这些镜像快照可以作为只读下层复用；如果节点上已有可用的内容和快照，运行时不一定需要重新下载或解包。
+
+### 为 example 容器准备可写层
+
+containerd 请求 snapshotter 基于镜像快照，为 `oci-example` 的 `example` 容器准备一个可写 snapshot。以 overlayfs 为例，snapshotter 准备并提供挂载所需的信息：
+
+- **lower**：镜像的只读层，提供 `/bin/echo`、`/app` 等原有内容。
+- **upper**：该容器的可写层，记录容器对根文件系统的新增或修改。
+- **work**：overlayfs 使用的工作目录。
+
+使用相同镜像的其他容器可以共享只读镜像层，但通常有自己的可写层。Pod 卷不属于这个可写层；本例没有配置卷。
+
+### 挂载后交给 runc
+
+snapshotter 返回挂载类型和选项，包括 lower、upper、work 等路径。containerd 与 shim 协作，根据这些信息为容器任务准备 rootfs 挂载点。实际挂载路径及操作时机取决于运行时和 snapshotter 的实现。
+
+```text
+Pod oci-example / 容器 example
+         │ image: example/echo:v1
+         ▼
+镜像文件系统层 ──解包──> 只读 lower（包含 /bin/echo、/app）──┐
+                                                               ├─ overlayfs 挂载 → rootfs
+example 容器的可写 snapshot ──> upper + work ──────────────────┘                    │
+                                                                                   ▼
+                                                           OCI config.json 的 root.path
+                                                                                   │
+                                                              shim 调用 runc 使用 rootfs
+```
+
+上层运行时还为这个容器准备 OCI `config.json`，其中 `root.path` 指向 rootfs。shim 调用 runc 并传入 bundle 路径后，runc 读取配置，使用已准备的 rootfs 创建容器环境。最终容器进程看到的 `/` 是这个合并后的文件系统视图；`/bin/echo` 和 `/app` 都在该视图中。
+
+Pod 的 `args`、`GREETING` 环境变量和资源限制进入运行配置，不由 snapshotter 解释。snapshotter 的职责是管理快照并提供挂载信息；runc 的职责是根据 OCI 配置使用 rootfs、创建运行环境并启动进程。snapshotter 不属于 OCI Runtime Specification；OCI 不要求 rootfs 必须使用 overlayfs 或特定 snapshotter 准备。
+
+## 3. shim 调用 runc
 
 containerd 与 shim 协作，由 shim 管理容器任务并调用 runc。用命令行表达，其创建和启动操作类似：
 
@@ -104,7 +218,7 @@ runc start my-container
 
 `--bundle` 传递目录路径；runc 从中读取 `config.json`，并根据 `root.path` 找到根文件系统。相对路径相对于 bundle 目录。容器 ID 用于后续启动、查询、发信号和删除。这是接口示意：实际调用参数、rootfs 准备和挂载的时机取决于 containerd、shim、snapshotter 及其配置。
 
-### 3. runc 创建隔离环境
+## 4. runc 创建隔离环境
 
 runc 的 `create` 读取配置并准备容器环境；`start` 让配置中的用户程序执行。以下按理解顺序列出主要工作，并不保证是 runc 内部系统调用的严格顺序：
 
@@ -124,7 +238,7 @@ runc 的 `create` 读取配置并准备容器环境；`start` 让配置中的用
 
 最终程序以指定环境执行 `/bin/echo from-pod`，输出 `from-pod` 后退出；它不会自动打印环境变量。Pod sandbox 的网络通常由运行时配合 CNI 预先准备，容器可加入 sandbox 的 network namespace；runc 配置 namespace 和挂载本身不等于执行 CNI 网络配置。
 
-## 接口的操作：生命周期
+## 5. 启动、退出与清理
 
 规范定义运行时对容器的操作和状态；以下用 runc 命令展示这一边界。命令是 runc 的调用形式，具体路径、权限和选项取决于环境。
 
@@ -138,30 +252,11 @@ runc 的 `create` 读取配置并准备容器环境；`start` 让配置中的用
 
 生命周期的主要状态是 `creating`、`created`、`running` 和 `stopped`。查询结果反映查询时的状态；进程可能在启动后立即退出。上层通常需要处理失败、等待退出并清理资源。runc 还提供 `run` 等便利命令；这些命令及其选项属于具体实现，不应把命令行形式等同于唯一的 OCI 接入方式。
 
-## 接口边界：OCI 与 CRI
-
-| | CRI | OCI Runtime Specification |
-| --- | --- | --- |
-| 调用方 | kubelet | 容器管理程序或其代理 |
-| 接口 | gRPC，提供 Pod sandbox、容器、镜像等操作 | bundle 配置、运行时操作和状态约定 |
-| 关注对象 | Kubernetes 节点上的 sandbox、容器和镜像 | 单个容器的配置与运行生命周期 |
-
-CRI 的 `CreateContainer` / `StartContainer` 与 OCI 的创建 / 启动处在不同层次，不是同一个接口。CRI 实现需要把 Kubernetes 提供的容器配置及节点环境转换为运行时所需配置；OCI 本身不定义 Pod、调度、CNI 网络配置或 CSI 卷协调。
-
-## 镜像和分发接口
-
-OCI 还定义了与运行时接口相互配合、但独立的规范：
-
-- **Image Specification** 定义镜像内容格式。manifest 引用镜像 config 和有序 layers；image index 可引用不同平台的 manifest。这是内容格式，不是启动容器的调用接口。
-- **Distribution Specification** 定义客户端与 registry 交换内容的 HTTP API。例如 `GET /v2/<name>/manifests/<reference>` 获取 manifest，`GET /v2/<name>/blobs/<digest>` 获取 blob；上传和删除也有对应操作。`reference` 可以是 tag 或 digest，tag 可重新指向，digest 标识特定内容。
-
-镜像客户端获取内容后，上层运行时准备 rootfs 和 OCI runtime bundle，再调用运行时创建容器。Distribution API 不直接启动容器，Runtime Specification 也不负责从 registry 拉取镜像。
-
-参考：[OCI Runtime Specification](https://github.com/opencontainers/runtime-spec)、[运行时生命周期](https://github.com/opencontainers/runtime-spec/blob/main/runtime.md)、[运行时配置](https://github.com/opencontainers/runtime-spec/blob/main/config.md)、[OCI Image Specification](https://github.com/opencontainers/image-spec)、[OCI Distribution Specification](https://github.com/opencontainers/distribution-spec)、[runc](https://github.com/opencontainers/runc)。
+节点上的 `runc list`、`state` 和 bundle 配置实例如 [runc 实验](runc-lab.md)所示。
 
 ## 附录：镜像和 Pod 的启动命令
 
-镜像提供默认值，Pod 可以按字段覆盖：
+镜像提供默认值，Pod 可以指定程序和参数。下表描述字段对应关系；最终如何组合还要考虑 Pod 是否设置了 `command`：
 
 | 镜像 Dockerfile | Pod 字段 | 作用 |
 | --- | --- | --- |
@@ -179,7 +274,9 @@ CMD ["hello"]
 | --- | --- |
 | 不设置 `command`、`args` | `/bin/echo hello` |
 | 只设置 `args: ["world"]` | `/bin/echo world` |
-| 只设置 `command: ["/bin/printf"]` | `/bin/printf hello` |
+| 只设置 `command: ["/bin/printf"]` | `/bin/printf` |
 | 设置 `command: ["/bin/printf"]` 和 `args: ["world"]` | `/bin/printf world` |
 
-也就是说，`command` 和 `args` 分别覆盖对应的镜像默认值；未覆盖的部分仍可使用镜像值。它们最终组合为 OCI 配置的 `process.args`：第一个元素是要执行的程序，其余元素是参数。Pod 的数组不会自动通过 shell 解析；如果需要管道、重定向或 shell 变量展开，应显式调用 shell，例如 `command: ["/bin/sh", "-c"]` 并在 `args` 中提供脚本。Dockerfile 的 shell form 有不同的 shell 包装与组合行为，上表以 exec form 为准。
+当 Pod 只设置 `args` 时，镜像的 `ENTRYPOINT` 与 Pod 的 `args` 组合；当 Pod 设置 `command` 而未设置 `args` 时，只使用 Pod 的 `command`，不再附加镜像的 `CMD`。它们最终组合为 OCI 配置的 `process.args`：第一个元素是要执行的程序，其余元素是参数。Pod 的数组不会自动通过 shell 解析；如果需要管道、重定向或 shell 变量展开，应显式调用 shell，例如 `command: ["/bin/sh", "-c"]` 并在 `args` 中提供脚本。Dockerfile 的 shell form 有不同的 shell 包装与组合行为，上表以 exec form 为准。
+
+参考：[OCI Runtime Specification](https://github.com/opencontainers/runtime-spec)、[运行时生命周期](https://github.com/opencontainers/runtime-spec/blob/main/runtime.md)、[Linux 运行配置](https://github.com/opencontainers/runtime-spec/blob/main/config-linux.md)、[containerd snapshotters](https://github.com/containerd/containerd/blob/main/docs/snapshotters/README.md)、[runc](https://github.com/opencontainers/runc)。

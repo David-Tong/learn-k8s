@@ -11,6 +11,7 @@
 
 - [OCI：容器运行时接口](oci/oci-interface.md)
 - [OCI：容器生命周期](oci/oci-lifecycle.md)
+- [runc 实验：查看容器状态和 OCI 配置](oci/runc-lab.md)
 
 ## 综合实践
 
