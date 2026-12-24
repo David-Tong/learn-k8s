@@ -75,7 +75,7 @@ OCI runtime 是接口与规范层面的概念，runc 是实现之一；container
 
 Kubernetes 1.24 移除了内置 dockershim；1.26 及以后要求运行时支持 CRI v1。选型时应检查 Kubernetes 和运行时版本、操作系统、cgroup 配置、镜像管理及运维支持。需要不同隔离方式时，可结合运行时支持的 handler 和 RuntimeClass 配置。
 
-深入阅读：[CRI：kubelet 如何调用容器运行时](cri.md)。
+深入阅读：[容器运行时：CRI、OCI 与节点实践](cri/README.md)。
 
 ## CNI：Pod 如何连接网络
 
@@ -136,7 +136,7 @@ CNI 插件通常由运行时在配置网络时执行。插件根据配置，在 
 
 选择时要结合底层网络、路由或封装方式、NetworkPolicy 需求、性能、可观测性和运维经验。`hostNetwork: true` 的 Pod 使用节点网络命名空间，通常不走普通 Pod 的 CNI 网络配置路径。
 
-深入阅读：[CNI：运行时如何配置 Pod 网络](cni.md)。
+深入阅读：[CNI：运行时如何配置 Pod 网络](cni/README.md)。
 
 ## CSI：Pod 如何使用存储
 
@@ -150,7 +150,7 @@ CSI 将 Kubernetes 的卷生命周期与具体存储系统对接。用户通常�
 
 选择时要检查后端可用性、块或文件存储、访问模式、拓扑、性能、扩容及快照能力。具体功能取决于驱动版本、存储后端和配置；`emptyDir`、ConfigMap 等卷不一定经过 CSI。
 
-深入阅读：[CSI：kubelet 如何协调存储卷](csi.md)。
+深入阅读：[CSI：kubelet 如何协调存储卷](csi/README.md)。
 
 ## 一个 Pod 的典型流程
 

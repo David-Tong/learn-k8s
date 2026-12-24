@@ -69,7 +69,7 @@ Service 不等于 kube-proxy：Service 是 API 对象，kube-proxy 是常见的�
 | ResourceQuota、LimitRange | API Server 的准入插件及相关控制器 | 在启用对应准入插件时，对创建或更新请求应用配额与限制；配额控制器还负责统计和更新使用量。 |
 | CustomResourceDefinition（CRD）和自定义资源 | API Server、对应自定义控制器 | CRD 让 API Server 提供并存储自定义资源；控制器观察资源并实现业务逻辑。没有控制器时，资源仍可保存，但不会自动完成自定义操作。 |
 
-存储的详细调用关系见 [CSI：kubelet 如何协调存储卷](../kubelet/csi.md)；容器和网络接口见 [kubelet 与节点组件](../kubelet/README.md)。
+存储的详细调用关系见 [CSI：kubelet 如何协调存储卷](../kubelet/csi/README.md)；容器和网络接口见 [kubelet 与节点组件](../kubelet/README.md)。
 
 ## 如何确认实际由谁处理
 

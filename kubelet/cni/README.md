@@ -27,6 +27,6 @@ sudo ls /etc/cni/net.d/
 sudo ls /opt/cni/bin/
 ```
 
-路径取决于实际配置。网络问题还应检查 IPAM、路由、网络策略和底层网络；不要公开可能包含凭据的配置。更多背景见 [Calico 网络](../k8s-network/README.md)。
+路径取决于实际配置。网络问题还应检查 IPAM、路由、网络策略和底层网络；不要公开可能包含凭据的配置。更多背景见 [Calico 网络](../../k8s-network/README.md)。
 
 参考：[Kubernetes 网络插件](https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/network-plugins/)。
