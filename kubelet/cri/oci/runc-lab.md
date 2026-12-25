@@ -1,6 +1,6 @@
 # runc 实验：查看容器状态和 OCI 配置
 
-本文通过节点上的实际输出，查找 runc 状态目录，关联 Pod sandbox 与容器，并查看 sandbox 的 OCI 配置。命令是只读查询；实际路径及输出取决于节点配置。OCI 容器创建过程见 [OCI 容器生命周期](oci-lifecycle.md)。
+本文通过节点上的实际输出，查找 runc 状态目录，关联 Pod sandbox 与容器，并查看它们的 OCI 配置。命令是只读查询；实际路径及输出取决于节点配置。OCI 容器创建过程见 [OCI 容器生命周期](oci-lifecycle.md)。
 
 ## 查找 runc 状态并列出容器
 
@@ -29,28 +29,27 @@ total 0
 drwx------ 18 root root 360 Dec 23 06:10 k8s.io
 ```
 
-使用 `sudo` 列出目录后看到 `k8s.io` 子目录。它是**候选的 runc 状态目录**；`k8s.io` 在这里对应 containerd 的管理 namespace，不是 Kubernetes 或 Linux namespace。接下来可以验证：
+`k8s.io` 子目录是候选的 runc 状态目录；这里的 `k8s.io` 是 containerd 的管理 namespace，不是 Kubernetes 或 Linux namespace。不同节点需要分别查询，路径也可能不同。
 
-```bash
-sudo runc --root /run/containerd/runc/k8s.io list
-# 从输出选取容器 ID 后：
-sudo runc --root /run/containerd/runc/k8s.io state <container-id>
-```
-
-上述是 master 节点的目录查找结果；不同节点需要分别查询，路径也可能不同。
-
-在另一台 `slave` 节点，使用同一路径实际查询得到 15 条记录，状态均为 `running`。以下保留两条与[已有 containerd 日志](../integration/logs.md)可关联的原始记录：
+在另一台 `slave` 节点，使用同一路径实际查询得到 15 条记录，状态均为 `running`。以下保留一条与[已有 containerd 日志](../integration/logs.md)可关联的记录：
 
 ```text
 lab@slave:~$ sudo runc --root /run/containerd/runc/k8s.io list
-ID                                                                 PID         STATUS      BUNDLE                                                                                                                  CREATED                          OWNER
-05edc617795f5675db19cc0965600cdf2d816788393b24ff623c8d61ed0b3ea1   3793        running     /run/containerd/io.containerd.runtime.v2.task/k8s.io/05edc617795f5675db19cc0965600cdf2d816788393b24ff623c8d61ed0b3ea1   2026-12-23T06:10:11.166490004Z   root
-59fbba6fea050efd8fca621350efae6c75fda4004255ac46d42199e87c1b067a   3847        running     /run/containerd/io.containerd.runtime.v2.task/k8s.io/59fbba6fea050efd8fca621350efae6c75fda4004255ac46d42199e87c1b067a   2026-12-23T06:10:11.538516727Z   root
+ID                                                                 PID   STATUS   BUNDLE                                                                                                                         CREATED                          OWNER
+05edc617795f5675db19cc0965600cdf2d816788393b24ff623c8d61ed0b3ea1   3793  running  /run/containerd/io.containerd.runtime.v2.task/k8s.io/05edc617795f5675db19cc0965600cdf2d816788393b24ff623c8d61ed0b3ea1   2026-12-23T06:10:11.166490004Z   root
 ```
 
-已有日志将 `05edc617…` 标为 Pod sandbox，并记录在该 sandbox 中创建、启动 ID 为 `59fbba6f…` 的业务容器；因此这两条 runc 记录可分别与 sandbox 和业务容器关联。日志行存在截断，完整返回结果需查看原始日志。`PID` 是宿主机上运行时报告的容器进程 PID，`BUNDLE` 是对应的 bundle 路径；`CREATED` 中的 `Z` 表示 UTC。这个查询证明 **slave 节点**的该目录可列出记录，不能直接证明此前 `master` 节点的目录也有相同内容。runc 输出本身不显示 Pod 名称，也不能仅凭列表证明 shim 与 Pod 的对应关系。
+已有日志将 `05edc617…` 标为 Pod sandbox，并记录了其中的业务容器 `59fbba6f…`。`PID` 是宿主机上的容器进程 PID，`BUNDLE` 是 bundle 路径；`CREATED` 中的 `Z` 表示 UTC。runc 列表本身不显示 Pod 名称。
 
-继续查询 `slave` 上的 sandbox `05edc617…`，得到以下实际状态（保留与关联有关的字段）：
+## 查看 sandbox 的状态和配置
+
+在 `slave` 上查询列表中的 sandbox：
+
+```bash
+sudo runc --root /run/containerd/runc/k8s.io state 05edc617795f5675db19cc0965600cdf2d816788393b24ff623c8d61ed0b3ea1
+```
+
+实际输出摘录：
 
 ```json
 {
@@ -71,19 +70,9 @@ ID                                                                 PID         S
 }
 ```
 
-查询命令是：
+`pid` 和 `status` 与列表一致。annotations 标识该记录为 sandbox，并给出对应的 Pod 名称、命名空间和 UID；sandbox ID 和 Pod UID 是不同标识。`bundle` 指向配置目录，`rootfs` 指向容器根文件系统，二者均不同于 `--root` 指定的 runc 状态目录。这些附加字段取决于运行时，状态反映查询时刻。
 
-```bash
-sudo runc --root /run/containerd/runc/k8s.io state 05edc617795f5675db19cc0965600cdf2d816788393b24ff623c8d61ed0b3ea1
-```
-
-`id`、`pid: 3793` 和 `status: running` 与前面的 `list` 记录一致。`bundle` 指向运行配置所在目录，`rootfs` 指向该容器的根文件系统路径；二者都不是传给 `--root` 的 runc 状态目录。annotations 中的 `container-type: sandbox` 直接表明此记录是 sandbox；`sandbox-name`、`sandbox-namespace` 和 `sandbox-uid` 则关联到 Kubernetes Pod。这个 sandbox ID 与 Pod UID 是不同标识。
-
-这些 annotations 和 `rootfs` 等附加字段由具体运行时提供，不能假定所有 OCI runtime 都返回相同字段。状态只反映查询时刻；它本身不证明 shim 与 Pod 的分组方式。
-
-## 实例：查看 sandbox 的 OCI 配置
-
-在 `slave` 节点，前述 `state` 给出的 bundle 中可以读取实际配置：
+接着读取状态中 `bundle` 目录下的 OCI 配置：
 
 ```bash
 sudo cat /run/containerd/io.containerd.runtime.v2.task/k8s.io/05edc617795f5675db19cc0965600cdf2d816788393b24ff623c8d61ed0b3ea1/config.json
@@ -116,29 +105,66 @@ sudo cat /run/containerd/io.containerd.runtime.v2.task/k8s.io/05edc617795f5675db
 }
 ```
 
-这是 **sandbox 的配置**，不是业务容器 `59fbba6f…` 的配置。`process.args` 指定 `/pause`，UID/GID 为 65535，工作目录为 `/`；`root.path` 相对 bundle 指向 `rootfs`，并指定只读。hostname 是该 Pod 的名称。
+配置指定以 UID/GID 65535 运行 `/pause`，工作目录为 `/`；`root.path` 相对 bundle 指向只读的 `rootfs`，hostname 是 Pod 名称。
 
-在这个 sandbox 配置中，PID、IPC、UTS 和 mount 条目没有路径，表示为 sandbox 创建相应 namespace；network 条目指定已有网络 namespace 的路径，表示加入它。后续业务容器是否加入这些 namespace，要查看其自身的 OCI 配置或实际进程，不能从 sandbox 配置单独断定。前文业务容器示例中的共享路径与这里创建 sandbox namespace 的配置处于不同阶段。
+在这个 sandbox 配置中，PID、IPC、UTS 和 mount 条目没有路径，表示为 sandbox 创建相应 namespace；network 条目指定已有网络 namespace 的路径，表示加入它。后续业务容器是否加入这些 namespace，要查看其自身的 OCI 配置或实际进程。
 
-挂载列表包括 `/proc`、`/dev`、`/dev/pts`、`/dev/shm`、`/sys` 和 `/etc/resolv.conf` 等；原配置中 `/dev/shm` 出现两次，一次是 tmpfs，一次是指向 sandbox 路径的只读 bind mount。实际生效挂载及其顺序应结合进程的 mount namespace 检查，不能只凭列举推断。`linux.cgroupsPath` 是 systemd 风格的 cgroup 标识，`cpu.shares: 2` 是 CPU 相对权重配置，不是两个 CPU 或 CPU 配额；具体内核映射依 cgroup 版本而异。该配置还包括设备访问规则、seccomp、capabilities、屏蔽及只读路径；annotations 中的 CPU、内存数字是元数据，不能直接等同于实际生效的 cgroup 限制。
+原配置中 `/dev/shm` 出现两次：一次是 tmpfs，一次是指向 sandbox 路径的只读 bind mount；实际生效的挂载需在进程的 mount namespace 中检查。`linux.cgroupsPath` 是 systemd 风格的 cgroup 标识，`cpu.shares: 2` 是相对权重，具体内核映射依 cgroup 版本而异。配置还包括设备访问规则、seccomp、capabilities，以及屏蔽和只读路径。
 
-选定候选目录后，用 `--root` 查询（替换成实际路径）：
+## 实例：查看 nginx 业务容器的 OCI 配置
+
+这是 `slave2` 节点上的另一个 Pod，与前面的 sandbox 不是同一实例。读取业务容器的 bundle 配置：
 
 ```bash
-sudo runc --root /实际/runc状态目录 list
-sudo runc --root /实际/runc状态目录 state <container-id>
+sudo cat /run/containerd/io.containerd.runtime.v2.task/k8s.io/be9710f303ed5cc17fbf2ebfe9fa8d3a2a4d0593ca048a0be0eff5ee7dff1eea/config.json
 ```
 
-例如，以下是**示意输出**，ID、PID、bundle 路径和状态均因节点而异：
+原始输出为一行 JSON，下面摘录关键字段：
 
-```text
-ID            PID     STATUS    BUNDLE                              CREATED                          OWNER
-abc123...     24567   running   /run/containerd/.../abc123...      2026-01-01T12:00:00Z             root
+```json
+{
+  "process": {
+    "user": { "uid": 0, "gid": 0, "additionalGids": [0] },
+    "args": ["/docker-entrypoint.sh", "nginx", "-g", "daemon off;"],
+    "cwd": "/",
+    "apparmorProfile": "cri-containerd.apparmor.d",
+    "oomScoreAdj": 1000
+  },
+  "root": { "path": "rootfs" },
+  "annotations": {
+    "io.kubernetes.cri.container-name": "nginx",
+    "io.kubernetes.cri.container-type": "container",
+    "io.kubernetes.cri.image-name": "docker.io/library/nginx:latest",
+    "io.kubernetes.cri.sandbox-id": "0fa79e555b151f7de233a7d519911380837e1582394a7bad990d06fddc59f914",
+    "io.kubernetes.cri.sandbox-name": "web-64c966cf88-mcpw7",
+    "io.kubernetes.cri.sandbox-namespace": "calico-lab-app",
+    "io.kubernetes.cri.sandbox-uid": "dc6ee428-b3e8-4aa9-96de-10c233de2ff3"
+  },
+  "linux": {
+    "resources": { "memory": {}, "cpu": { "shares": 2, "period": 100000 } },
+    "cgroupsPath": "kubepods-besteffort-poddc6ee428_b3e8_4aa9_96de_10c233de2ff3.slice:cri-containerd:be9710f303ed5cc17fbf2ebfe9fa8d3a2a4d0593ca048a0be0eff5ee7dff1eea",
+    "namespaces": [
+      { "type": "pid" },
+      { "type": "ipc", "path": "/proc/4203/ns/ipc" },
+      { "type": "uts", "path": "/proc/4203/ns/uts" },
+      { "type": "mount" },
+      { "type": "network", "path": "/proc/4203/ns/net" }
+    ]
+  }
+}
 ```
 
-`ID` 用于 `runc state`；`PID` 是运行时报告的容器进程在宿主机上的 PID；`STATUS` 是 OCI 运行状态；`BUNDLE` 是包含 OCI 配置的目录。`--root` 指定的是 **runc 状态目录**，不是输出中的 bundle，也不是容器 rootfs。输出为空可能表示目录下没有记录、选择了错误目录，或者该任务不使用此 runc 状态目录；已删除的容器也不会显示。
+annotations 表明这是 `calico-lab-app` 中 Pod `web-64c966cf88-mcpw7` 的 nginx 容器；容器 ID、sandbox ID 和 Pod UID 是不同的标识。`process.args` 通过入口脚本启动 nginx，`daemon off;` 要求 nginx 在前台运行。初始进程的 UID/GID 为 0；原配置还列出了 capabilities 和 AppArmor profile。`root.path` 相对 bundle 指向 `rootfs`。
 
-runc 不提供按 Kubernetes Pod 筛选的接口。要查找 Pod 下的容器，先用 kubelet 实际连接的 CRI endpoint 查询：
+PID 和 mount 条目没有路径，表示创建新的 namespace；IPC、UTS 和 network 加入 `/proc/4203/ns/` 下指定的已有 namespace。`4203` 是宿主机 PID，不能仅凭配置确定其对应的进程，且路径可能随进程退出而失效。
+
+原配置将 `/etc/hosts` 绑定到 kubelet 的 Pod 目录，将 `/etc/hostname`、`/etc/resolv.conf` 和 `/dev/shm` 绑定到 sandbox 相关路径，并将 service account projected volume 以只读方式挂载。环境变量中还包含 Kubernetes 和 Web Service 的地址；这些值不能证明服务当前可达。
+
+`cgroupsPath` 包含 Pod UID 和容器 ID。`period: 100000` 是 CPU 配额周期；配置没有给出 CPU quota，`memory` 对象也为空。实际约束仍需结合父 cgroup 等因素检查。`oomScoreAdj` 是 OOM 评分调整值，不是内存限制。
+
+## 按 Pod 查找容器
+
+runc 不提供按 Kubernetes Pod 筛选的接口。要查找 Pod 下的容器，可用 kubelet 实际连接的 CRI endpoint 查询：
 
 ```bash
 sudo crictl pods --name <pod-name>

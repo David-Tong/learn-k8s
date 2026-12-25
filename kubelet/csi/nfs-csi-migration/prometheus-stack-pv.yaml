@@ -1,0 +1,118 @@
+# Prometheus does not support NFS for its local TSDB; this volume carries data corruption risk.
+# For a supported setup, restore verified data to a suitable filesystem volume.
+# Stop writers, verify backups, and confirm the NFS path is directly mountable.
+# If the directory retains the archived- prefix, update both volumeHandle and share.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: prometheus-server-nfs-csi
+spec:
+  capacity:
+    storage: 8Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: prometheus
+    name: prometheus-server
+  csi:
+    driver: nfs.csi.k8s.io
+    volumeHandle: "nfs-server#/data/nfs/prometheus-prometheus-server-pvc-eab7e2aa-938f-4d40-ba66-0c4bc089ac3c#"
+    volumeAttributes:
+      server: nfs-server
+      share: /data/nfs/prometheus-prometheus-server-pvc-eab7e2aa-938f-4d40-ba66-0c4bc089ac3c
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-server
+  namespace: prometheus
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  storageClassName: ""
+  volumeName: prometheus-server-nfs-csi
+  resources:
+    requests:
+      storage: 8Gi
+---
+# Back up data and stop Alertmanager; verify that the restored directory is directly mountable.
+# If the directory retains the archived- prefix, update both volumeHandle and share.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: alertmanager-nfs-csi
+spec:
+  capacity:
+    storage: 2Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: prometheus
+    name: storage-prometheus-alertmanager-0
+  csi:
+    driver: nfs.csi.k8s.io
+    volumeHandle: "nfs-server#/data/nfs/prometheus-storage-prometheus-alertmanager-0-pvc-62599f37-cff4-4272-abea-a460322fe825#"
+    volumeAttributes:
+      server: nfs-server
+      share: /data/nfs/prometheus-storage-prometheus-alertmanager-0-pvc-62599f37-cff4-4272-abea-a460322fe825
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: storage-prometheus-alertmanager-0
+  namespace: prometheus
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  storageClassName: ""
+  volumeName: alertmanager-nfs-csi
+  resources:
+    requests:
+      storage: 2Gi
+---
+# Back up data and stop Grafana; verify that the restored directory is directly mountable.
+# If the directory retains the archived- prefix, update both volumeHandle and share.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: grafana-nfs-csi
+spec:
+  capacity:
+    storage: 10Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: prometheus
+    name: grafana
+  csi:
+    driver: nfs.csi.k8s.io
+    volumeHandle: "nfs-server#/data/nfs/prometheus-grafana-pvc-2f04b92d-fb62-4e79-8654-3034b7016f81#"
+    volumeAttributes:
+      server: nfs-server
+      share: /data/nfs/prometheus-grafana-pvc-2f04b92d-fb62-4e79-8654-3034b7016f81
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana
+  namespace: prometheus
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  storageClassName: ""
+  volumeName: grafana-nfs-csi
+  resources:
+    requests:
+      storage: 10Gi

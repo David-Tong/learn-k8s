@@ -1,0 +1,12 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: nfs-csi
+provisioner: nfs.csi.k8s.io
+parameters:
+  # Verify node connectivity; this address was reported as dynamically assigned.
+  server: 192.168.1.176
+  share: /data/nfs
+  subDir: "${pvc.metadata.namespace}-${pvc.metadata.name}-${pv.metadata.name}"
+reclaimPolicy: Retain
+volumeBindingMode: Immediate

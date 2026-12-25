@@ -1,0 +1,88 @@
+# Restore Spark History Server event logs.
+# Before applying, verify that the archived- prefix was removed, the NFS path
+# is directly mountable, and an independent backup exists. If the prefix remains,
+# update both volumeHandle and share.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: spark-event-logs-nfs-csi
+spec:
+  capacity:
+    storage: 1Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: spark-lab
+    name: spark-event-logs
+  csi:
+    driver: nfs.csi.k8s.io
+    volumeHandle: "nfs-server#/data/nfs/spark-lab-spark-event-logs-pvc-44259534-5bb7-4ee0-b8c1-8c398adde228#"
+    volumeAttributes:
+      server: nfs-server
+      share: /data/nfs/spark-lab-spark-event-logs-pvc-44259534-5bb7-4ee0-b8c1-8c398adde228
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spark-event-logs
+  namespace: spark-lab
+spec:
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  storageClassName: ""
+  volumeName: spark-event-logs-nfs-csi
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-history-server
+  namespace: spark-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-history-server
+  template:
+    metadata:
+      labels:
+        app: spark-history-server
+    spec:
+      containers:
+        - name: history-server
+          image: apache/spark:4.3.0
+          command: ["/opt/spark/bin/spark-class"]
+          args: ["org.apache.spark.deploy.history.HistoryServer"]
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Dspark.history.fs.logDirectory=file:///opt/spark-events"
+          ports:
+            - containerPort: 18080
+          volumeMounts:
+            - name: event-logs
+              mountPath: /opt/spark-events
+      volumes:
+        - name: event-logs
+          persistentVolumeClaim:
+            claimName: spark-event-logs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-history-server
+  namespace: spark-lab
+spec:
+  type: NodePort
+  selector:
+    app: spark-history-server
+  ports:
+    - name: web
+      port: 18080
+      targetPort: 18080
+      nodePort: 30080
